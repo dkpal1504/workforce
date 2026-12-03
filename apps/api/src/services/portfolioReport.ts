@@ -489,6 +489,21 @@ export type AssembleInput = {
 };
 
 /**
+ * The instant every JUDGEMENT on the report is measured from.
+ *
+ * Deliberately NOT the same thing as `asOf`. `asOf` is the date the FIGURES describe and falls back
+ * to the latest booking in scope; the clock is the operator's chosen date, or now when they chose
+ * none. Feeding `asOf` straight into the activity window would freeze "no hours booked in the last
+ * N days" at the newest booking for ever — a report left open for a month would still claim the work
+ * was active. Feeding `now` (the old behaviour) made a back-dated report impossible: "no activity"
+ * and "planned end passed N days ago" were always judged against today, so choosing 15 Nov moved
+ * nothing but the budget revision in force.
+ */
+export function reportClock(filters: PortfolioFilters, now: Date): Date {
+  return filters.asOf ?? now;
+}
+
+/**
  * Turn already-built facts into the full response. Pure: no I/O, no clock reads.
  */
 export function assemblePortfolioReport(input: AssembleInput): PortfolioReport {
@@ -569,6 +584,9 @@ export function assemblePortfolioReport(input: AssembleInput): PortfolioReport {
   // SAME `filters.activityDays` the facts builder used to word the reason strings and the
   // definitions note prints, so all three agree by construction.
   const activityWindowMs = filters.activityDays * 86_400_000;
+  // B. The window is measured from the REPORT DATE, not from the wall clock: a report as of
+  // 15 Nov must judge activity at 15 Nov. See `reportClock`.
+  const clock = reportClock(filters, now);
 
   for (const fact of facts) {
     projectIds.add(fact.project.id);
@@ -594,7 +612,7 @@ export function assemblePortfolioReport(input: AssembleInput): PortfolioReport {
     // flag with rows the operator cannot act on.
     if (
       fact.measurableOnHours &&
-      (fact.lastBooking === null || now.getTime() - fact.lastBooking.getTime() > activityWindowMs)
+      (fact.lastBooking === null || clock.getTime() - fact.lastBooking.getTime() > activityWindowMs)
     ) {
       noActivity += 1;
     }
@@ -666,7 +684,7 @@ export function assemblePortfolioReport(input: AssembleInput): PortfolioReport {
       onHours: "budgeted hours in force are greater than zero",
       onQuantity: "a quantity target exists AND at least one APPROVED progress row exists",
     },
-    activityWindowDaysNote: `A job order is "no activity" when it is measurable on hours and its last booking is more than ${filters.activityDays} day(s) old.`,
+    activityWindowDaysNote: `A job order is "no activity" when it is measurable on hours and its last booking is more than ${filters.activityDays} day(s) old, as at the report date.`,
     schedule: {
       bands: SCHEDULE_BAND_DEFINITIONS,
       weights: SCHEDULE_ATTENTION_WEIGHTS,
@@ -685,6 +703,12 @@ export function assemblePortfolioReport(input: AssembleInput): PortfolioReport {
       // the same definitions data block, so a downloaded HOD report states that it is a whole-
       // Department view even if the original query asked for another Department.
       `Scope applied: ${describeScope(scope)}.`,
+      // The as-of CONTRACT, stated as data beside the scope: which figures the date bounds and which
+      // judgements it anchors. It is easy to assume the date is a period filter, so the report says
+      // what it actually did rather than leaving the reader to infer it from a number that moved.
+      filters.asOf
+        ? `As-of date ${dateKey(asOf)}: booked hours, unapproved hours, approval age and progress are counted up to and including that date; the activity window and the schedule's days-overdue are measured from it.`
+        : `No as-of date chosen: figures include all bookings and the activity window is measured from today (${dateKey(now)}).`,
       // Present ONLY when the scope actually clamped the request, so a reader sees both truths: the
       // Department line above says what was APPLIED, and this says what was ASKED for and that it
       // was narrowed. Omitted when they agree, so there is no redundant line on an ordinary report.
@@ -1007,6 +1031,18 @@ export async function buildPortfolioReport(
 
   const idFilter = { jobOrderId: { in: jobOrderIds } } as const;
 
+  // ── A. THE REPORT DATE BOUNDS THE DATA ───────────────────────────────────────────────────────
+  // When the operator picks an as-of date the report must describe the position AT that date, not
+  // the job order's lifetime. Every booking, unapproved hour, approval age and progress row is
+  // therefore filtered to `<= asOf`. With no date chosen the bound is EMPTY and the report stays
+  // cumulative — "as of the latest data", which is what an unset date has always meant.
+  //
+  // Why here and not in the facts builder: this is the only place that talks to the database, and a
+  // bound applied to one query but not its siblings is the classic way to report 2,912 hours of work
+  // against a budget burn computed from 4,528.
+  const asOfBound = filters.asOf ? { workDate: { lte: filters.asOf } } : {};
+  const progressBound = filters.asOf ? { progressDate: { lte: filters.asOf } } : {};
+
   // 2. Budget revisions for every job order, in ONE query.
   const revisionRows = await db.jobOrderBudgetRevision.findMany({
     where: idFilter,
@@ -1023,7 +1059,7 @@ export async function buildPortfolioReport(
   //    APPROVED: `buildJobOrderFacts` needs to SEE the non-approved rows to decide whether
   //    quantity is measurable at all (a target nobody has punched against is a plan).
   const progressRows = await db.jobOrderProgress.findMany({
-    where: idFilter,
+    where: { ...idFilter, ...progressBound },
     select: {
       jobOrderId: true,
       status: true,
@@ -1039,14 +1075,14 @@ export async function buildPortfolioReport(
   //    the row that carries them (see `services/approvedOt`).
   const bookedRows = await db.timesheetEntry.groupBy({
     by: ["jobOrderId"],
-    where: { ...idFilter, status: { in: [...BOOKED_HOURS_STATUSES] } },
+    where: { ...idFilter, ...asOfBound, status: { in: [...BOOKED_HOURS_STATUSES] } },
     _count: { shiftSlot: true, hourSlot: true },
   });
 
   // 5. Unapproved hours per job order: same rule, different status population.
   const unapprovedRows = await db.timesheetEntry.groupBy({
     by: ["jobOrderId"],
-    where: { ...idFilter, status: { in: [...UNAPPROVED_STATUSES] } },
+    where: { ...idFilter, ...asOfBound, status: { in: [...UNAPPROVED_STATUSES] } },
     _count: { shiftSlot: true, hourSlot: true },
   });
 
@@ -1054,7 +1090,7 @@ export async function buildPortfolioReport(
   //     per employee-day to the booking that carries it — including rows of the OTHER status bucket,
   //     which is what keeps the two buckets from both claiming the same day's approved OT.
   const otRows = await db.timesheetEntry.findMany({
-    where: { ...idFilter, otHours: { not: null } },
+    where: { ...idFilter, ...asOfBound, otHours: { not: null } },
     select: { id: true, employeeId: true, workDate: true, jobOrderId: true, status: true, otHours: true },
   });
   const approvedOtByDay = otRows.length
@@ -1086,7 +1122,7 @@ export async function buildPortfolioReport(
   // 6. The oldest unapproved date per job order, in ONE grouped query.
   const oldestUnapprovedRows = await db.timesheetEntry.groupBy({
     by: ["jobOrderId"],
-    where: { ...idFilter, status: { in: [...UNAPPROVED_STATUSES] } },
+    where: { ...idFilter, ...asOfBound, status: { in: [...UNAPPROVED_STATUSES] } },
     _min: { workDate: true },
   });
 
@@ -1094,7 +1130,7 @@ export async function buildPortfolioReport(
   //    resolves the as-of date and drives the forecast rate.
   const spanRows = await db.timesheetEntry.groupBy({
     by: ["jobOrderId"],
-    where: { ...idFilter, status: { in: [...BOOKED_HOURS_STATUSES] } },
+    where: { ...idFilter, ...asOfBound, status: { in: [...BOOKED_HOURS_STATUSES] } },
     _min: { workDate: true },
     _max: { workDate: true },
   });
@@ -1150,11 +1186,17 @@ export async function buildPortfolioReport(
   }
 
   // Resolve the as-of date: explicit wins, else the latest booked work date, else today.
+  //
+  // CLAMPED TO TODAY. Bookings exist dated AHEAD of the current date (a supervisor can post a
+  // future day, and a mistyped year survives), so `max(workDate)` alone can label a report "as of
+  // 24 December" while every figure in it is a December-the-3rd number. The report cannot know the
+  // future, so a future booking may not become the report date.
   let latestBooked: Date | null = null;
   for (const date of lastBookingByJobOrder.values()) {
     if (latestBooked === null || date > latestBooked) latestBooked = date;
   }
-  const asOf = filters.asOf ?? latestBooked ?? now;
+  const latestSettled = latestBooked !== null && latestBooked.getTime() <= now.getTime() ? latestBooked : null;
+  const asOf = filters.asOf ?? latestSettled ?? now;
 
   const facts = jobOrders.map((jobOrder) =>
     buildJobOrderFacts({
@@ -1192,7 +1234,9 @@ export async function buildPortfolioReport(
       lastBooking: lastBookingByJobOrder.get(jobOrder.id) ?? null,
       progressRows: progressByJobOrder.get(jobOrder.id) ?? [],
       asOf,
-      now,
+      // The facts builder judges "no activity", "days since activity" and the schedule's
+      // days-overdue from this instant, so it gets the REPORT CLOCK, not the wall clock (B).
+      now: reportClock(filters, now),
       // The operator's window, so each row's attention reason names the SAME window the pulse
       // count and the printed definitions note use. Omitting this was the defect: the facts
       // builder would fall back to the default 7 while the report used filters.activityDays.

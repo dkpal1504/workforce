@@ -87,6 +87,12 @@ function makeFact(params: {
   /** The approved quantity series a projection is derived from, oldest first. */
   progress?: { daysAgo: number; quantity: number }[];
   achievedQty?: number;
+  /**
+   * The instant the row's judgements are measured from. Defaults to NOW (a report generated now).
+   * A back-dated report passes its chosen date here as BOTH `asOf` and `now`, exactly as
+   * `buildPortfolioReport` does with `reportClock`, so the reason strings match the clock.
+   */
+  clock?: Date;
 }): JobOrderFacts {
   return buildJobOrderFacts({
     jobOrder: {
@@ -133,8 +139,8 @@ function makeFact(params: {
         progressDate: daysAgo(point.daysAgo),
         revisionNo: 1,
       })),
-    asOf: NOW,
-    now: NOW,
+    asOf: params.clock ?? NOW,
+    now: params.clock ?? NOW,
     activityDays: params.activityDays ?? 7,
   });
 }
@@ -1419,4 +1425,83 @@ test("an UNASSIGNED PROJECT_MANAGER reads ZERO rows and says why", async (t) => 
   const pm: ReportActor = { id: 1, name: "PM", role: "PM", departmentId: null };
   const orgReport = await buildPortfolioReport(filters(), pm, NOW);
   assert.ok(orgReport.jobWork.some((row) => row.id === fx.jobOrderIds.a2), "PM keeps the organisation-wide report");
+});
+
+/* --------------------------------------------------------------------------- *
+ * A + B: the as-of date BOUNDS the figures and ANCHORS the judgements.
+ * ------------------------------------------------------------------------- */
+
+test("as-of date: the activity window is judged AT that date, not at today (B)", () => {
+  // Four days idle at the report instant, but only ONE day idle as at a date five days ago. With the
+  // wall-clock bug both cases said "stalled"; the operator's date changed nothing.
+  const asOfFiveDaysAgo = daysAgo(5);
+  const shared = { id: 1, budgetHours: 100, actualHours: 20, lastBooking: daysAgo(4), activityDays: 1 };
+
+  const backDated = assemblePortfolioReport({
+    // Built with the report clock, exactly as `buildPortfolioReport` builds them.
+    facts: [makeFact({ ...shared, clock: asOfFiveDaysAgo })],
+    filters: filters({ activityDays: 1, asOf: asOfFiveDaysAgo }),
+    actor: ACTOR,
+    asOf: asOfFiveDaysAgo,
+    now: NOW,
+  });
+
+  assert.equal(
+    backDated.pulse.noActivity,
+    0,
+    "as at 5 days ago the last booking was 1 day old — inside a 1-day window, so NOT stalled"
+  );
+  assert.deepEqual(
+    backDated.needsPush.flatMap((row) => row.reasons).filter((r) => r.startsWith("no hours booked")),
+    [],
+    "and no row may carry the stalled reason"
+  );
+
+  // The control: same fact, same window, NO chosen date — judged from today, so it IS stalled.
+  const today = assemblePortfolioReport({
+    facts: [makeFact(shared)],
+    filters: filters({ activityDays: 1 }),
+    actor: ACTOR,
+    asOf: NOW,
+    now: NOW,
+  });
+  assert.equal(today.pulse.noActivity, 1, "with no date chosen the window still runs from today");
+  assert.equal(
+    today.needsPush.flatMap((row) => row.reasons).filter((r) => r.startsWith("no hours booked")).length,
+    1,
+    "and the row says so — the pulse count and the reasons agree in BOTH directions"
+  );
+});
+
+test("as-of date: the report states its own contract as data, chosen or not (A+B)", () => {
+  const fact = makeFact({ id: 1, budgetHours: 100, actualHours: 20, lastBooking: daysAgo(1), activityDays: 7 });
+
+  const withDate = assemblePortfolioReport({
+    facts: [fact],
+    filters: filters({ asOf: daysAgo(3) }),
+    actor: ACTOR,
+    asOf: daysAgo(3),
+    now: NOW,
+  });
+  const contractWithDate = withDate.definitions.notes.find((note) => note.startsWith("As-of date"));
+  assert.ok(contractWithDate, "a dated report must say what the date did");
+  assert.ok(
+    contractWithDate!.includes("up to and including"),
+    `the note must say the figures are bounded: ${contractWithDate}`
+  );
+  assert.equal(withDate.asOf, daysAgo(3).toISOString().slice(0, 10), "and it names the date used");
+
+  const withoutDate = assemblePortfolioReport({
+    facts: [fact],
+    filters: filters(),
+    actor: ACTOR,
+    asOf: NOW,
+    now: NOW,
+  });
+  const contractNoDate = withoutDate.definitions.notes.find((note) => note.startsWith("No as-of date"));
+  assert.ok(contractNoDate, "an undated report must say that it is cumulative");
+  assert.ok(
+    contractNoDate!.includes("all bookings"),
+    `the undated note must say figures are cumulative: ${contractNoDate}`
+  );
 });
