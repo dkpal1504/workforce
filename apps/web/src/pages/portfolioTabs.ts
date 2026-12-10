@@ -97,8 +97,24 @@ export const DELAY_INSIGHTS_TAB = { id: "delay-insights", label: "Delay insights
  */
 export const HINDRANCE_TAB = { id: "hindrances", label: "Hindrances", tone: "danger" } as const;
 
-/** The tab strip the REPORTS screen renders: the six portfolio sections, plus the three Reports reports. */
-export const REPORTS_TABS = [...PORTFOLIO_TABS, COVERAGE_TAB, NOT_BOOKED_TAB, DELAY_INSIGHTS_TAB, HINDRANCE_TAB] as const;
+/**
+ * Project × WBS × Job Order × Department — the monthly Regular/OT matrix, as a downloadable workbook.
+ *
+ * Reports-only, and ORG-WIDE: its columns are every Department side by side, which no project or
+ * department scope can define, so it is not a portfolio cut. ADMIN and COO hold it (the API's
+ * `ORG_REPORT_ROLES`); the strip hides it from every other role.
+ */
+export const PROJECT_WBS_JO_TAB = { id: "project-wbs-job-order", label: "Project × WBS × Job Order", tone: "primary" } as const;
+
+/** The tab strip the REPORTS screen renders: the six portfolio sections, plus the four Reports reports. */
+export const REPORTS_TABS = [
+  ...PORTFOLIO_TABS,
+  COVERAGE_TAB,
+  NOT_BOOKED_TAB,
+  DELAY_INSIGHTS_TAB,
+  HINDRANCE_TAB,
+  PROJECT_WBS_JO_TAB,
+] as const;
 export type ReportsTabId = (typeof REPORTS_TABS)[number]["id"];
 export const REPORTS_TAB_IDS: readonly ReportsTabId[] = REPORTS_TABS.map((tab) => tab.id);
 

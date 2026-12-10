@@ -4,8 +4,8 @@ import { prisma } from "../db";
 import { requireAuth, requireRoles } from "../middleware/auth";
 import { endOfFrequency, formatDateOnly, parseDateOnly, startOfFrequency } from "../utils/date";
 import { getMaxDailyHours } from "../config";
-import { contractOverheadHours, OT_NOT_BOOKED_COLOR_KEY } from "../services/contractWorkHours";
-import { attributeApprovedOt, loadApprovedOtForEntries, loadOtBookingDays } from "../services/approvedOt";
+import { contractOverheadHours } from "../services/contractWorkHours";
+import { attributeApprovedOt, loadApprovedOtForEntries } from "../services/approvedOt";
 import { isDepartmentViewRole } from "../services/roleAccess";
 import { hodScopeDepartmentIds, type HodScope } from "../services/hodScope";
 import {
@@ -896,12 +896,11 @@ summaryRouter.get("/", async (req, res) => {
     },
   });
 
-  // Approved overtime, per employee-day, attributed to the booking that carries it. This report's
-  // OT columns are the CLMS figure; a day with no booking for its approved OT lands in the
-  // "OT not booked" column rather than disappearing.
-  const approvedOtByDay = await loadApprovedOtForEntries(entries);
-  const approvedOtAttribution = attributeApprovedOt(entries, approvedOtByDay);
-  const otBookedDays = await loadOtBookingDays(entries);
+  // APPROVED overtime is NOT read on this screen any more: the Summary is the supervisor-level view of
+  // the hours that were ENTERED (the timesheet punch), so a day CLMS has not approved yet still shows the
+  // overtime somebody booked against a Project. The CLMS figure stays the one every DOWNLOAD and the
+  // Report/Portfolio page prints — export.csv below calls `attributeApprovedOt` itself, so the two cannot
+  // drift through a shared loader either.
 
   let allocationDayScope: Prisma.EmployeeAllocationDayWhereInput = { status: { in: visibleStatuses } };
   // Department roll-up for payroll/My Hours rows: the snapshot lives on the
@@ -1001,21 +1000,9 @@ summaryRouter.get("/", async (req, res) => {
       if (!codes.has(k)) projectMeta.delete(k);
     }
   }
-  // APPROVED OT NOBODY BOOKED gets its own column. CLMS approves a figure per employee-day with
-  // no Project or Job Order on it; reporting only the booked part would make every total disagree
-  // with the yard. Registered AFTER the Project filter, so narrowing the columns cannot hide it.
-  const unbookedOtDays = [...approvedOtByDay.entries()].filter(
-    ([key, fact]) => fact.hours > 0 && !otBookedDays.has(key)
-  );
-  if (unbookedOtDays.length) {
-    projectMeta.set(OT_NOT_BOOKED_COLOR_KEY, {
-      id: -1,
-      code: "OT-NOT-BOOKED",
-      name: "OT not booked",
-      colorKey: OT_NOT_BOOKED_COLOR_KEY,
-      sortOrder: 9999,
-    });
-  }
+  // There is NO "OT not booked" column on this screen: that bucket only exists for CLMS-approved OT with
+  // no Project/Job Order on it, and this report no longer prints the approved figure. It remains in the
+  // CSV export (which is approved-only) and in the Timesheet Coverage report.
   const projects = [...projectMeta.values()].sort(
     (a, b) => a.sortOrder - b.sortOrder || a.colorKey.localeCompare(b.colorKey, undefined, { numeric: true })
   );
@@ -1087,7 +1074,10 @@ summaryRouter.get("/", async (req, res) => {
   };
 
   // Regular and OT hours both remain associated with their booked project.
-  // Summary OT is approved-only, matching the approval/reporting contract.
+  // THE SCREEN'S OT IS THE ENTERED FIGURE: what the supervisor booked on the timesheet, whether or not
+  // CLMS has approved it. Entered OT lives on the booking row itself (and the database holds at most one
+  // OT booking per employee-day), so it needs none of the per-employee-day dedupe the approved figure
+  // does. Downloads and the Report page keep printing CLMS `AcceptedOT`.
   for (const e of entries) {
     const project = snapshotProject(e);
     const colorKey = project ? String(project.colorKey || "").toUpperCase() : "";
@@ -1095,13 +1085,11 @@ summaryRouter.get("/", async (req, res) => {
 
     const bucket = getBucket(e);
     if (e.otHours != null) {
-      if (e.status !== "HOD_APPROVED" && e.status !== "PM_APPROVED") continue;
-      // THE APPROVED FIGURE, counted once per employee-day on the booking that carries it.
-      const approvedOtHours = approvedOtAttribution.get(e.id) ?? 0;
-      if (approvedOtHours <= 0) continue;
-      bucket.projectOtHours[colorKey] = (bucket.projectOtHours[colorKey] || 0) + approvedOtHours;
+      const enteredOtHours = Number(e.otHours);
+      if (!Number.isFinite(enteredOtHours) || enteredOtHours <= 0) continue;
+      bucket.projectOtHours[colorKey] = (bucket.projectOtHours[colorKey] || 0) + enteredOtHours;
       bucket.projectOtCost[colorKey] =
-        (bucket.projectOtCost[colorKey] || 0) + approvedOtHours * rateFor(e.employee.category);
+        (bucket.projectOtCost[colorKey] || 0) + enteredOtHours * rateFor(e.employee.category);
       continue;
     }
 
@@ -1109,25 +1097,6 @@ summaryRouter.get("/", async (req, res) => {
     bucket.projectHours[colorKey] = (bucket.projectHours[colorKey] || 0) + regularHours;
     bucket.projectCost[colorKey] =
       (bucket.projectCost[colorKey] || 0) + regularHours * rateFor(e.employee.category);
-  }
-
-  // Approved OT nobody booked: attributed to the employee's group, in its own column, so the
-  // report total always equals what CLMS approved. The sample is the day's first booking entry
-  // (the same deterministic rule `attributeApprovedOt` uses for days that WERE booked).
-  const firstEntryByEmployeeDay = new Map<string, (typeof entries)[number]>();
-  for (const e of entries) {
-    const key = `${e.employeeId}|${formatDateOnly(e.workDate)}`;
-    if (!firstEntryByEmployeeDay.has(key)) firstEntryByEmployeeDay.set(key, e);
-  }
-  for (const [key] of unbookedOtDays) {
-    const sample = firstEntryByEmployeeDay.get(key);
-    const fact = approvedOtByDay.get(key);
-    if (!sample || !fact || fact.hours <= 0) continue;
-    const bucket = getBucket(sample);
-    bucket.projectOtHours[OT_NOT_BOOKED_COLOR_KEY] =
-      (bucket.projectOtHours[OT_NOT_BOOKED_COLOR_KEY] || 0) + fact.hours;
-    bucket.projectOtCost[OT_NOT_BOOKED_COLOR_KEY] =
-      (bucket.projectOtCost[OT_NOT_BOOKED_COLOR_KEY] || 0) + fact.hours * rateFor(sample.employee.category);
   }
 
   for (const allocation of allocations) {
@@ -1166,8 +1135,11 @@ summaryRouter.get("/", async (req, res) => {
     if (e.otHours == null) {
       day.hours += e.shiftSlot != null ? 2 : e.hourSlot != null ? 1 : 0;
     } else {
-      // Overheads are computed against the APPROVED overtime, not the punch.
-      day.overtimeHours += approvedOtAttribution.get(e.id) ?? 0;
+      // The overhead guard (an OT-only day is the whole attendance, no unused capacity) follows the same
+      // figure the OT column shows — the ENTERED overtime — so a punched-but-unapproved OT-only day does
+      // not sprout 8 hours of phantom overhead beside its OT cell.
+      const enteredOt = Number(e.otHours);
+      day.overtimeHours += Number.isFinite(enteredOt) && enteredOt > 0 ? enteredOt : 0;
     }
   }
   const maxDailyHours = getMaxDailyHours();

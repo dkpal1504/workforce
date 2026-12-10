@@ -1210,3 +1210,34 @@
 .pf-review-link--reports {
   margin: 0 0 12px;
 }
+
+/* ---------------------------------------------------------------
+   Project × WBS × Job Order panel (Reports)
+   The matrix itself lives in the download; this screen only states
+   what the file will contain, so it needs one small summary table
+   and the caveats list — no 85-column grid.
+   --------------------------------------------------------------- */
+.pwjo-details {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: var(--surface-alt, transparent);
+}
+
+.pwjo-details > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pwjo-notes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}

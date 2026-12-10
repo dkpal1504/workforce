@@ -27,6 +27,12 @@ import { prisma } from "../db";
 import { getMaxDailyHours } from "../config";
 import { notBookedCsv, summariseNotBooked , eachDay } from "../services/notBooked";
 import { settledCoverageFor } from "../services/settledWorkDays";
+import { MAX_SPAN_MONTHS, buildProjectWbsJoReport, monthsInSpan } from "../services/projectWbsJoReport";
+import {
+  buildProjectWbsJoXlsx,
+  projectWbsJoCsv,
+  projectWbsJoFilename,
+} from "../services/projectWbsJoExport";
 
 export const reportsRouter = Router();
 
@@ -529,3 +535,110 @@ reportsRouter.get("/timesheet-coverage.xlsx", requireRoles(...COVERAGE_ROLES), a
     return res.status(500).json({ error: message, code: "COVERAGE_EXPORT_FAILED" });
   }
 });
+
+/**
+ * Project × WBS × Job Order × Department — the monthly Regular/OT matrix the operator used to pull by
+ * hand, now a Reports tab with its own two downloads.
+ *
+ * WHO: ADMIN and COO only. The report prints EVERY department's hours side by side, which is the whole
+ * yard's attendance in one file; it is not a portfolio cut that a project or department scope could
+ * narrow, so admitting HOD/DEPT_HEAD would either widen their scope or produce a one-column report. The
+ * router-level gate above (`PORTFOLIO_ROLES`) already admits more roles — this list is the narrowing.
+ */
+const ORG_REPORT_ROLES = ["ADMIN", "COO"] as const;
+
+function parseProjectWbsJoFilters(
+  query: Record<string, unknown>
+): { from: string; to: string } | { error: string } {
+  const isDate = (value: string) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+  const from = String(query.from ?? "");
+  const to = String(query.to ?? "");
+  if (!isDate(from) || !isDate(to)) return { error: "from and to are required as YYYY-MM-DD" };
+  if (from > to) return { error: "from must be on or before to" };
+  if (monthsInSpan(from, to) > MAX_SPAN_MONTHS) {
+    return { error: `the range covers more than ${MAX_SPAN_MONTHS} months; choose a shorter period` };
+  }
+  return { from, to };
+}
+
+/** The screen's preview: every figure the panel prints, and the file's size — but never the 85-column grid. */
+reportsRouter.get("/project-wbs-job-order", requireRoles(...ORG_REPORT_ROLES), async (req, res) => {
+  const filters = parseProjectWbsJoFilters(req.query as Record<string, unknown>);
+  if ("error" in filters) return res.status(400).json({ error: filters.error });
+  try {
+    const report = await buildProjectWbsJoReport(filters);
+    return res.json({
+      from: report.from,
+      to: report.to,
+      generatedAt: report.generatedAt,
+      columns: report.columns,
+      detailRowCount: report.detailRowCount,
+      months: report.months,
+      totals: report.totals,
+      notes: report.notes,
+      meta: report.meta,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to build the report.";
+    console.error("[reports] project-wbs-job-order failed:", error);
+    return res.status(500).json({ error: message, code: "PROJECT_WBS_JO_FAILED" });
+  }
+});
+
+/** GET /api/reports/project-wbs-job-order.xlsx — the workbook, styled like the operator's template. */
+reportsRouter.get("/project-wbs-job-order.xlsx", requireRoles(...ORG_REPORT_ROLES), async (req, res) => {
+  const filters = parseProjectWbsJoFilters(req.query as Record<string, unknown>);
+  if ("error" in filters) return res.status(400).json({ error: filters.error });
+  try {
+    const report = await buildProjectWbsJoReport(filters);
+    const buffer = await buildProjectWbsJoXlsx(report);
+    const filename = projectWbsJoFilename(report, "xlsx");
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Length", String(buffer.length));
+    res.send(buffer);
+    await writeAudit(req.user!.id, "PROJECT_WBS_JO_EXPORT", "project_wbs_jo", `${filters.from}..${filters.to}`, {
+      format: "xlsx",
+      detailRows: report.detailRowCount,
+      columns: report.columns,
+      regularHours: report.totals.regular,
+      otHours: report.totals.overtime,
+      overheadDays: report.totals.overheadDays,
+      notAllocatedDays: report.totals.notAllocatedDays,
+      grandTotalMd: report.totals.grandTotalMd,
+      bytes: buffer.length,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to build the workbook.";
+    console.error("[reports] project-wbs-job-order xlsx failed:", error);
+    return res.status(500).json({ error: message, code: "PROJECT_WBS_JO_EXPORT_FAILED" });
+  }
+});
+
+/** GET /api/reports/project-wbs-job-order.csv — the same rows, same layout, as text. */
+reportsRouter.get("/project-wbs-job-order.csv", requireRoles(...ORG_REPORT_ROLES), async (req, res) => {
+  const filters = parseProjectWbsJoFilters(req.query as Record<string, unknown>);
+  if ("error" in filters) return res.status(400).json({ error: filters.error });
+  try {
+    const report = await buildProjectWbsJoReport(filters);
+    const csv = projectWbsJoCsv(report);
+    const filename = projectWbsJoFilename(report, "csv");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send("\uFEFF" + csv);
+    await writeAudit(req.user!.id, "PROJECT_WBS_JO_EXPORT", "project_wbs_jo", `${filters.from}..${filters.to}`, {
+      format: "csv",
+      detailRows: report.detailRowCount,
+      columns: report.columns,
+      regularHours: report.totals.regular,
+      otHours: report.totals.overtime,
+      grandTotalMd: report.totals.grandTotalMd,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to build the CSV.";
+    console.error("[reports] project-wbs-job-order csv failed:", error);
+    return res.status(500).json({ error: message, code: "PROJECT_WBS_JO_EXPORT_FAILED" });
+  }
+});
+

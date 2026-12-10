@@ -443,7 +443,7 @@ A deputy sees a banner on Approvals — *"You are acting as deputy HOD for IT un
 - **Project Summary** — hours by project (A/B/C/D…, the project colour key) for the selected date / week / month. Grouping uses the attribution frozen when the hours were booked ([11.2](#112-project-summary-and-the-frozen-booking-snapshot)).
 - **Group by Employee / Supervisor / Department / Totals** — switchable.
 - **Project filter** — multi-select dropdown that filters per project column.
-- **OT column** — dynamic, auto-hides when no row has OT. Shows **effective OT** (manual or auto-derived) for **approved days only**.
+- **OT column** — dynamic, auto-hides when no row has OT. Shows the overtime the supervisor **entered** on the timesheet (`timesheet_entries.ot_hours`), approved or not — this screen is the supervisor-level view of what was booked. The **Export CSV** and the Report page print the **CLMS-approved** figure instead; the screen states that under the grid. Approved overtime nobody booked has its own column on the CSV and the Timesheet coverage report, not here.
 - **Grand total** = sum of hours per row (excluding OT).
 - **Mobile parity** — table collapses to cards at the ≤1023 px breakpoint.
 
@@ -491,6 +491,22 @@ Project Summary groups by the attribution **frozen when the hours were booked**:
 - Renaming a project or changing its colour key re-labels a column; it does not move a single hour.
 - A Job Order that already has booked hours therefore **cannot be moved to another WBS**: the API refuses the move and the answer is to deactivate the Job Order and create a new one.
 - Rows booked before the snapshot columns existed have no stored attribution and fall back to the employee's current Department, so that history stays visible.
+
+### 11.3 Project × WBS × Job Order — the monthly matrix (Reports tab, ADMIN/COO)
+
+**Path:** Reports → **Project × WBS × Job Order**. This is the workbook that used to be produced by hand
+(`timesheet_project_wbs_jo_department_<period>.xlsx`): one row per **Job Order inside its WBS**, one
+`Regular | OT` pair per **Department**, per-project `Sub total Hrs` / `Sub total (Mandays)`, a TOTAL block per
+**Month** (`Overheads (nos)`, `Not Allocated (nos)`, `Grand Total`) and a closing `ALL <first>..<last>` block when
+more than one month is selected. Pick From/To and download **Excel** or **CSV**; the screen itself shows only the
+month windows and headline figures, not the 85-column grid.
+
+- **Source:** contract workmen timesheets (`timesheet_entries`); counted statuses `SUBMITTED`, `SUP_APPROVED`, `HOD_APPROVED`, `PM_APPROVED` — DRAFT/REJECTED/returned rows are excluded and their volume is printed in the file's **Notes** sheet.
+- **Regular hours:** shift slot = 2 h, legacy hour slot = 1 h. **OT hours:** the supervisor-entered `ot_hours`. Sub total (Mandays) = hours ÷ 8.
+- **Overheads (nos)** are man-**days** booked to the flagged Non-Project project and are kept OUT of Sub total Hrs, so the two never double count; **Not Allocated (nos)** are present attendance days with no counted booking that day.
+- **Grand Total** = Sub total (Mandays) + Overheads + Not Allocated; OT stays in its own column.
+- The first month is reported from its **first booked day** (running it from the 1st pairs filing days with a full month of attendance and inflates Not Allocated); the file says so. A month the attendance register does not reach prints **n/a**, never 0.
+- **Role:** ADMIN and COO only — the columns are every Department side by side, so no project/department scope can define it. Downloads are audited as `PROJECT_WBS_JO_EXPORT`.
 
 ---
 
@@ -1219,7 +1235,7 @@ Selected routes (all under `/api/`):
 | `/allocations/:dayId/approve` | POST | HOD/PM/ADMIN | Stage-scoped approve |
 | `/allocations/:dayId/reject` | POST | HOD/PM/ADMIN | Stage-scoped reject |
 | `/allocations/pending` | GET | HOD/PM/ADMIN/HR | Role-aware, department-scoped queue |
-| `/summary` | GET | auth | Hours by project/employee/supervisor/department; the OT columns are the CLMS-approved figure, with approved OT nobody booked under "OT not booked" |
+| `/summary` | GET | auth | Hours by project/employee/supervisor/department; the OT columns are the supervisor-ENTERED overtime (timesheet punch, approved or not) and no "OT not booked" column — the CLMS-approved figure is what `/summary/export.csv` and the Report page print |
 | `/attendance-hours/approved-ot/config` | GET | ADMIN | Which view and column the approved-OT refresh reads, and the automatic triggers in force |
 | `/attendance-hours/approved-ot/refresh` | POST | ADMIN | Backfill `timesheet_days.approved_ot_hours` from CLMS `[AcceptedOT]` for a date range (`dryRun` supported) |
 | `/attendance-hours/approved-ot/manual` | POST | ADMIN | Set or clear one day's approved OT by hand (flagged MANUAL; no refresh overwrites it) |
@@ -1333,7 +1349,9 @@ Before exposing this app to any network beyond localhost, complete every item be
 - Server-derive fix is on `feature/cr2-unified-employee` (commit `ef723a7` and later). Ensure you're on that branch and have rebuilt the API dist.
 
 ### OT not showing in Summary
-- Summary OT is approved-days-only and uses effective OT (manual OR `max(0, trueHours − 8)`). Check that the day is in `PM_APPROVED` status (final stage) and that the employee actually had 8+ hours (or manual OT) that day.
+- The Summary SCREEN prints the overtime ENTERED on the timesheet (`timesheet_entries.ot_hours`), so a blank OT cell means nobody booked OT on that sheet for that Project — not that CLMS withheld it. Only the sheets at the stage the `Approved by HOD/PM` radio selects are counted, so 16 `SUBMITTED` days with OT stay out of an HOD report.
+- If the number you want is the CLMS one, it is in the same screen's Export CSV (`OT hours` column) and in the Report page. Approved OT nobody booked against a Job Order appears only there and in the Timesheet Coverage report.
+- A blank OT cell on the CSV is a different diagnosis: `approved_ot_hours` is NULL/0 for that day. Check the never-stamped count per month before touching code (see the approved-OT recon), and remember a day before the sync window's start stays NULL until the nightly catch-up reaches it.
 
 ### HR can see the Employees tab but has no approval queue
 - HR is intentionally **not** a workforce approver: `/approvals/*` is gated to HOD/PM/ADMIN. HR keeps the legacy admin screens (CSV upload, supervisor registration). If HR needs approver rights that is a deliberate role change, not a bug.

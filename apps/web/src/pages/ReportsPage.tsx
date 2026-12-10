@@ -45,6 +45,7 @@ import {
 } from "./portfolioTabs";
 import { TimesheetCoveragePanel } from "./TimesheetCoveragePanel";
 import { NotBookedPanel } from "./NotBookedPanel";
+import { ProjectWbsJoPanel } from "./ProjectWbsJoPanel";
 import "../styles/portfolio.css";
 
 /**
@@ -87,9 +88,18 @@ export function ReportsPage() {
    * reader loses a tab to a stale session.
    */
   const canCoverage = user?.capabilities.viewTimesheetCoverage !== false;
-  const tabs = canCoverage
-    ? REPORTS_TABS
-    : REPORTS_TABS.filter((entry) => entry.id !== "timesheet-coverage" && entry.id !== "not-booked");
+  /**
+   * The org-wide Project × WBS × Job Order matrix is ADMIN/COO only — every department's hours side by
+   * side is not a cut a project or department scope can define, and the API refuses the other roles
+   * (`ORG_REPORT_ROLES` in routes/reports.ts). The tab is hidden to match; an older bundle that lacks
+   * the role check simply gets a 403 on open rather than a wrong report.
+   */
+  const canOrgReport = user?.role === "ADMIN" || user?.role === "COO";
+  const tabs = REPORTS_TABS.filter((entry) => {
+    if (!canCoverage && (entry.id === "timesheet-coverage" || entry.id === "not-booked")) return false;
+    if (!canOrgReport && entry.id === "project-wbs-job-order") return false;
+    return true;
+  });
 
   const { report, loading, error, query } = usePortfolioReport(filters);
 
@@ -186,6 +196,8 @@ export function ReportsPage() {
   // without waiting for the portfolio report.
   const delayTab = tab === "delay-insights";
   const hindranceTab = tab === "hindrances";
+  // The two downloads live in the panel's own controls, not in the portfolio filter bar.
+  const orgReportTab = canOrgReport && tab === "project-wbs-job-order";
 
   return (
     <>
@@ -194,7 +206,7 @@ export function ReportsPage() {
           timesheet-coverage report, and drawing it above that report would invite the reader to
           believe it filtered it. So the coverage report carries its own controls — a period plus the
           organisation scope — and the portfolio bar returns with the portfolio sections. */}
-      {coverageTab || delayTab || hindranceTab ? null : (
+      {coverageTab || delayTab || hindranceTab || orgReportTab ? null : (
         <PortfolioFilterBar
           filters={filters}
           onChange={setFilters}
@@ -216,11 +228,26 @@ export function ReportsPage() {
         </p>
       ) : null}
 
-      {coverageTab || delayTab || hindranceTab ? null : error && <div className="error-banner">{error}</div>}
-      {coverageTab || delayTab || hindranceTab ? null : downloadError && <div className="error-banner">{downloadError}</div>}
-      {coverageTab || delayTab || hindranceTab ? null : downloadNotice && <div className="alloc-note">{downloadNotice}</div>}
+      {coverageTab || delayTab || hindranceTab || orgReportTab ? null : error && <div className="error-banner">{error}</div>}
+      {coverageTab || delayTab || hindranceTab || orgReportTab ? null : downloadError && <div className="error-banner">{downloadError}</div>}
+      {coverageTab || delayTab || hindranceTab || orgReportTab ? null : downloadNotice && <div className="alloc-note">{downloadNotice}</div>}
 
-      {hindranceTab ? (
+      {orgReportTab ? (
+        <>
+          <ReportTabs
+            tabs={tabs}
+            active={tab}
+            counts={tabCounts}
+            onChange={(id) => {
+              const next = reportsTabFromId(id);
+              if (next) setTab(next);
+            }}
+          />
+          <div className="pf-tabpanel" role="tabpanel" id={panelDomId(tab)} aria-labelledby={tabDomId(tab)}>
+            <ProjectWbsJoPanel />
+          </div>
+        </>
+      ) : hindranceTab ? (
         <>
           <ReportTabs
             tabs={tabs}

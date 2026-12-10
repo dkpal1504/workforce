@@ -226,6 +226,13 @@
   font-size: 11px;
 }
 
+/* OT basis disclosure under the Summary grid: the screen prints the ENTERED overtime, downloads the
+   CLMS-approved one. Without this line the two numbers look like a bug. */
+.summary-ot-note {
+  margin: 10px 2px 0;
+  line-height: 1.5;
+}
+
 /* ===========================================================
    Job Order Summary tab
    =========================================================== */

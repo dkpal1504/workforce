@@ -391,6 +391,7 @@ export function SummaryPage() {
               <label>&nbsp;</label>
               <a
                 className="csv-link"
+                title="Downloads the CLMS-approved hours — the overtime in this file is the approved figure, not the entered one."
                 href={`/api/summary/export.csv?${new URLSearchParams({
                   from: fromDate,
                   to: toDate,
@@ -464,6 +465,11 @@ export function SummaryPage() {
 
           {error && <div className="error-banner">{error}</div>}
 
+          <p className="muted tiny summary-ot-note">
+            OT on this screen is the overtime <strong>entered</strong> by the supervisor, approved or not. The
+            Export CSV download and the Report page print the <strong>CLMS-approved</strong> overtime only.
+          </p>
+
           <div className="summary-table-wrap summary-desktop-only">
             <table className="summary-table">
               <thead>
@@ -504,8 +510,12 @@ export function SummaryPage() {
                       <th className="num" onClick={() => toggleSort(`proj:${project.colorKey}`)}>
                         Regular
                       </th>
-                      <th className="num project-ot-col" onClick={() => toggleSort(`projectOt:${project.colorKey}`)}>
-                        OT
+                      <th
+                        className="num project-ot-col"
+                        title="Overtime ENTERED by the supervisor in the timesheet — not the CLMS-approved figure."
+                        onClick={() => toggleSort(`projectOt:${project.colorKey}`)}
+                      >
+                        OT (entered)
                       </th>
                     </Fragment>
                   ))}
@@ -598,7 +608,7 @@ export function SummaryPage() {
                           <em style={{ background: `var(--project-${project.colorKey.toLowerCase()})` }}>
                             {project.colorKey}
                           </em>
-                          {project.name.replace(/^Project\s+/i, "")}: Regular {formatVal(regular)} · OT{" "}
+                          {project.name.replace(/^Project\s+/i, "")}: Regular {formatVal(regular)} · OT (entered){" "}
                           {ot > 0 ? <span className="project-ot-badge">{formatVal(ot)}</span> : "—"}
                         </span>
                       );
@@ -625,7 +635,7 @@ export function SummaryPage() {
                       <em style={{ background: `var(--project-${project.colorKey.toLowerCase()})` }}>
                         {project.colorKey}
                       </em>
-                      Regular {formatVal(totals[project.colorKey] || 0)} · OT{" "}
+                      Regular {formatVal(totals[project.colorKey] || 0)} · OT (entered){" "}
                       {(projectOtTotals[project.colorKey] || 0) > 0 ? (
                         <span className="project-ot-badge">{formatVal(projectOtTotals[project.colorKey])}</span>
                       ) : "—"}
