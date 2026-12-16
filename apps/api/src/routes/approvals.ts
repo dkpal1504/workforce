@@ -3,7 +3,7 @@ import { prisma } from "../db";
 import { requireAuth, requireRoles } from "../middleware/auth";
 import { writeAudit } from "../audit";
 import { getMaxDailyHours } from "../config";
-import { contractOverheadHours, projectHoursFromEntries, slotsFromEntries } from "../services/contractWorkHours";
+import { contractOverheadHours, hasBookedWork, projectHoursFromEntries, slotsFromEntries } from "../services/contractWorkHours";
 import {
   approvedOtOfDay,
   loadApprovedOtContext,
@@ -425,7 +425,13 @@ approvalsRouter.get("/pending", requireRoles(...APPROVER_ROLES), async (req, res
   })) as unknown as DayRow[];
 
   const rows = await buildRows(days, maxDailyHours, role);
-  const received = groupBySupervisor(rows).filter((g) => g.employees.length > 0 && g.totalAlloc > 0);
+  // A group is listable when at least one of its rows has a booking to DECIDE — see `hasBookedWork`:
+  // an OT-only sheet whose CLMS figure is still 0 must stay visible, or it can never be approved and
+  // never leaves SUBMITTED. The printed overtime is still CLMS's figure, so such a row shows 0 until
+  // the yard approves it.
+  const received = groupBySupervisor(rows).filter(
+    (g) => g.employees.length > 0 && g.employees.some(hasBookedWork)
+  );
 
   let returnedByPlanning: {
     id: number;
@@ -472,7 +478,7 @@ approvalsRouter.get("/pending", requireRoles(...APPROVER_ROLES), async (req, res
           // Counted once per employee-day, on the sheet that carries the OT booking.
           { hours: approvedOt.carriedHere ? approvedOt.hours : 0, fetched: approvedOt.fetched }
         );
-        if (totalAlloc === 0) return null;
+        if (!hasBookedWork({ slots: slotsFromEntries(d.entries), projectOtHours })) return null;
         const planning = d.approvals.find(
           (a) => a.action === "PLANNING_RETURN" || (a.action === "REJECT" && a.approver.role === "PM")
         );

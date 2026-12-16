@@ -171,6 +171,41 @@ export function projectHoursFromEntries(
   };
 }
 
+/* --------------------------------------------------------------------------------------------- *
+ *  WHAT MAKES A PENDING ROW LISTABLE ON AN APPROVAL QUEUE
+ * --------------------------------------------------------------------------------------------- */
+
+/**
+ * Does this pending employee-day carry anything an approver can decide?
+ *
+ * WHY THIS IS NOT `totalAlloc > 0`: `totalAlloc` is regular slot hours plus CLMS-APPROVED overtime, and
+ * the approval queue used to hide every `(supervisor, date)` group whose merged total was 0. An
+ * OT-ONLY sheet has no shift slots, so its only hours are the punch — and wherever CLMS has not priced
+ * the day yet (`AcceptedOT = 0`, the normal figure on a `P/WO` weekly-off row, and the answer for every
+ * day still inside CLMS's 2-15 day approval lag) that total is 0 and the ENTIRE batch disappeared from
+ * the approver's screen. Live symptom (Dec 2026): a HOD's whole pending queue read "No pending
+ * submissions from supervisors" while 66 employee-days sat `SUBMITTED` across 9 Sunday batches, and
+ * those sheets can never advance — they also trip `OPEN_TIMESHEETS` on a role change.
+ *
+ * The queue's question is "is there a booking to decide?", NOT "has CLMS priced it yet" — approval and
+ * pricing happen in that order, so the punch has to be enough to list the row:
+ *   - a slot booking (2h shift / 1h legacy hour slot) — an ordinary day;
+ *   - a punched OT booking (`otHours`) — weekly off / holiday, priced by CLMS later;
+ *   - approved OT with no booking at all, reported under `OT_NOT_BOOKED_COLOR_KEY`.
+ * A row whose entries carry a Project but no hours anywhere stays hidden: there is genuinely nothing to
+ * decide, which is all the original guard was for.
+ *
+ * THE PUNCH IS A VISIBILITY FACT ONLY. What the queue PRINTS as overtime is still CLMS's `AcceptedOT`
+ * (via `projectHoursFromEntries`); never use this predicate to add punched OT to a total.
+ */
+export function hasBookedWork(row: {
+  slots: readonly { hours: number }[];
+  projectOtHours: Record<string, number>;
+}): boolean {
+  if (row.slots.some((slot) => Number.isFinite(slot.hours) && slot.hours > 0)) return true;
+  return Object.values(row.projectOtHours).some((hours) => Number.isFinite(hours) && hours > 0);
+}
+
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
 /* --------------------------------------------------------------------------------------------- *

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   contractOverheadHours,
+  hasBookedWork,
   OT_NOT_BOOKED_COLOR_KEY,
   projectHoursFromEntries,
   slotsFromEntries,
@@ -148,4 +149,65 @@ test("an OT-only day keeps zero overhead against the approved figure", () => {
   });
   assert.equal(result.overhead, 0);
   assert.equal(result.totalAlloc, 8);
+});
+
+/* ---- what keeps an OT-only sheet on the approver's list --------------------------------------- */
+
+/**
+ * The reported defect: `approved_ot_hours = 0` on a weekly-off OT sheet made `totalAlloc` 0, the queue
+ * filtered the whole (supervisor, date) group out, and the HOD's screen said "No pending submissions"
+ * while the sheet sat SUBMITTED for ever. These pin the rule in both directions.
+ */
+test("an OT-only sheet with no CLMS figure yet is still listable (the reported defect)", () => {
+  // The real production row (FRNEGJ125, 2026-12-13): one OT booking of 12h, no shift slot, and the
+  // register reports AcceptedOT = 0 because the yard has not priced that Sunday.
+  const hours = projectHoursFromEntries([entry({ otHours: 12, project: { colorKey: "b" } })], 8, {
+    hours: 0,
+    fetched: true,
+  });
+  assert.equal(hours.totalAlloc, 0); // …which is exactly why the old test hid it
+  assert.equal(
+    hasBookedWork({ slots: slotsFromEntries([entry({ otHours: 12 })]), projectOtHours: hours.projectOtHours }),
+    true
+  );
+});
+
+test("a regular slot day is listable whether or not anything is approved", () => {
+  const pending = [entry({ shiftSlot: "am1" }), entry({ shiftSlot: "am2" })];
+  for (const approved of [0, 4]) {
+    const hours = projectHoursFromEntries(pending, 8, { hours: approved, fetched: true });
+    assert.equal(
+      hasBookedWork({ slots: slotsFromEntries(pending), projectOtHours: hours.projectOtHours }),
+      true
+    );
+  }
+});
+
+test("approved OT with no booking at all keeps the row visible", () => {
+  const pending = [entry({ shiftSlot: "am1" })];
+  const hours = projectHoursFromEntries(pending, 8, { hours: 3, fetched: true });
+  assert.deepEqual(hours.projectOtHours, { [OT_NOT_BOOKED_COLOR_KEY]: 3 });
+  // A row that carries ONLY the unbooked bucket (no slot rows) must not vanish either.
+  assert.equal(hasBookedWork({ slots: [], projectOtHours: { [OT_NOT_BOOKED_COLOR_KEY]: 3 } }), true);
+});
+
+test("a project-tagged row with no hours anywhere stays hidden — nothing to decide", () => {
+  // The guard the filter existed for: an entry pointing at a Job Order but carrying no slot and no OT.
+  const hours = projectHoursFromEntries([entry({})], 8, { hours: 0, fetched: true });
+  assert.equal(hasBookedWork({ slots: slotsFromEntries([entry({})]), projectOtHours: hours.projectOtHours }), false);
+  // …and a NaN/Infinity hour must not sneak a row in (a band-style lie in the other direction).
+  assert.equal(hasBookedWork({ slots: [{ hours: Number.NaN }], projectOtHours: {} }), false);
+  assert.equal(hasBookedWork({ slots: [{ hours: Number.POSITIVE_INFINITY }], projectOtHours: {} }), false);
+});
+
+test("visibility and the PAID figure are different facts: the punch never prices the row", () => {
+  const pending = [entry({ otHours: 12 })];
+  const hours = projectHoursFromEntries(pending, 8, { hours: 0, fetched: true });
+  // Listable …
+  assert.equal(hasBookedWork({ slots: slotsFromEntries(pending), projectOtHours: hours.projectOtHours }), true);
+  // … but every paid/reported OT figure is still CLMS's 0, not the 12h punch.
+  assert.equal(hours.totalOtHours, 0);
+  assert.deepEqual(hours.projectOtHours, {});
+  assert.equal(hours.totalAlloc, 0);
+  assert.equal(hours.punchedOtHours, 12);
 });
