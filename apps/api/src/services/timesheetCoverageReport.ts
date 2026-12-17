@@ -144,6 +144,11 @@ export type TimesheetCoverageReport = {
     employeeDays: number;
     /** Employees with no settled attendance in the range: they keep their calendar days. */
     employeesOnCalendarDays: number;
+    /**
+     * Employees whose FIRST day falls inside the period. They are counted from that day, so a man who
+     * joined last week is not reported as missing a sheet for the weeks before he worked here.
+     */
+    employeesStartedInRange?: number;
   };
   /** The Project columns of this report, in display order. */
   projects: Array<{ colorKey: string; name: string }>;
@@ -296,10 +301,17 @@ export async function buildTimesheetCoverageReport(
     .map((project) => ({ colorKey: String(project.colorKey).toUpperCase(), name: project.name }));
 
   // ---- One row per (date x employee) the man actually owed ------------------------------------
-  // A day he was absent, on his own weekly off, or on a holiday is not a day he failed to fill in.
+  // A day he was absent, on his own weekly off, or on a holiday is not a day he failed to fill in —
+  // and neither is a day before he existed: `expectedFrom` carries each man's first day (his first
+  // settled attendance, his first sheet, or the day this app created his row). That floor is applied
+  // HERE as well as in the settled denominator, because `pairs === null` in calendar mode means "every
+  // day of the range", which is exactly how a man who joined four days ago ended up "Not Filled" for
+  // forty.
   const rows: CoverageRow[] = [];
   for (const day of range.days) {
     for (const employee of employees) {
+      const firstDay = settled.expectedFrom.get(employee.id);
+      if (firstDay && day < firstDay) continue;
       if (settled.pairs && !settled.pairs.has(`${employee.id}:${day}`)) continue;
       const daySheets = sheetsByEmployeeDay.get(`${employee.id}:${day}`) ?? [];
       const entries: BookingEntryLike[] = daySheets.flatMap((sheet) => sheet.entries);
@@ -390,6 +402,8 @@ export async function buildTimesheetCoverageReport(
       mode: settled.mode,
       employeeDays: rows.length,
       employeesOnCalendarDays: settled.employeesOnCalendarDays.length,
+      /** Men whose first day falls inside the period: counted from that day, never before it. */
+      employeesStartedInRange: settled.employeesStartedInRange.length,
     },
     provenance: {
       filters: [
@@ -397,12 +411,15 @@ export async function buildTimesheetCoverageReport(
         {
           label: "Denominator",
           value:
-            settled.mode === "SETTLED"
+            (settled.mode === "SETTLED"
               ? `${settled.pairCount.toLocaleString("en-IN")} man-day(s) each man actually owed, from settled attendance` +
                 (settled.employeesOnCalendarDays.length
                   ? ` (${settled.employeesOnCalendarDays.length} man/men had no settled attendance — calendar days used for them)`
                   : "")
-              : `all ${range.days.length} calendar day(s) per employee`,
+              : `all ${range.days.length} calendar day(s) per employee`) +
+            (settled.employeesStartedInRange.length
+              ? `; ${settled.employeesStartedInRange.length} man/men joined inside this period and are counted from their first day`
+              : ""),
         },
         {
           label: "Department",
@@ -438,11 +455,12 @@ export async function buildTimesheetCoverageReport(
         maxDailyHours,
       },
       population:
-        "Every ACTIVE contract (CLMS) employee in scope, listed for EVERY date in the range — an employee with no timesheet is a row reading Not Filled, which is the point of the report.",
+        "Every ACTIVE contract (CLMS) employee in scope, listed from his FIRST day — an employee with no timesheet is a row reading Not Filled, which is the point of the report, but a day before he existed is not one of his days.",
       duplicateSheets:
         "A sheet is unique per employee, date and supervisor, so one employee can appear on two supervisors' sheets on one day. The row sums their hours, names both supervisors, and reports the LEAST advanced status: a day is not approved until every sheet covering it is.",
       notes: [
         "Coverage counts the roster (employees) and the exposure (employee-days x dates) separately; an employee with one filled day out of twenty counts as covered AND leaves nineteen unfilled days.",
+        "A man who joined inside the period is counted from his FIRST day (his earliest settled attendance, earliest sheet, or the day this app created his record) and named in the Denominator line. The days before that are not listed as Not Filled: he had not joined, so charging him with them invents absence and depresses his Section's coverage for something he could not have done.",
         "A date with NO sheet reports ZERO hours, including zero overheads: overheads are unused capacity on a day the person was present, and a missing sheet is not evidence that they were. A date WITH a sheet reports the capacity gap, because the sheet proves the day.",
         "The Project filter chooses which project COLUMNS appear; totals, overheads and combined hours always cover the whole day, so narrowing the columns cannot change them.",
         "The Approval Status filter narrows the DETAIL rows only. The coverage figures and the headline totals always describe the WHOLE roster — recomputing them from the filtered rows would make the filter circular: selecting 'Not Filled' would report 0% filled everywhere and hide the very gap being looked for.",

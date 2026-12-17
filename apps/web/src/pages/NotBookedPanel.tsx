@@ -45,7 +45,7 @@ type Report = {
    * What the figures divided by. SETTLED means each man's own attendance decided which days he owed a
    * sheet — a weekly off is a roster fact per person, so no yard-wide calendar can answer it.
    */
-  denominator?: { mode: "CALENDAR" | "SETTLED"; employeeDays: number; employeesOnCalendarDays: number };
+  denominator?: { mode: "CALENDAR" | "SETTLED"; employeeDays: number; employeesOnCalendarDays: number; employeesStartedInRange?: number };
 };
 
 type DepartmentOption = { id: number; name: string };
@@ -208,7 +208,10 @@ export function NotBookedPanel() {
             {report.rangeDays} days in range
             {report.denominator?.mode === "SETTLED"
               ? ` · counting only the days each man was actually present (${report.denominator.employeeDays.toLocaleString("en-IN")} man-days)`
-              : " · every calendar day counts for every man"}{" "}
+              : " · every calendar day counts for every man"}
+            {report.denominator?.employeesStartedInRange
+              ? ` · ${report.denominator.employeesStartedInRange} joined inside this period and are counted from their first day`
+              : ""}{" "}
             · a day with ANY sheet counts as booked, whatever its status ·
             idle hours are {report.maxDailyHours} per unbooked day at each person's category rate · payroll
             staff are not in this report.

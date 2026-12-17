@@ -97,3 +97,64 @@ test("a caller that passes the settled working days does not count a Sunday as a
   assert.equal(withCalendar.rangeDays, 7);
   assert.equal(withWorkingDays.rangeDays, 7);
 });
+
+test("a man who joined mid-period is not 'not booked' for the days before he existed", () => {
+  const roster = [
+    { id: 1, ecNo: "BAPL1", name: "Old Hand", department: "Civil", section: "Civil", category: "UNSKILLED" },
+    { id: 2, ecNo: "FRNEGJ999", name: "New Joiner", department: "Civil", section: "Civil", category: "UNSKILLED" },
+  ];
+  const booked = new Map([
+    [1, new Set<string>()],
+    [2, new Set<string>()],
+  ]);
+  const floors = new Map([
+    [1, "2026-08-01"], // long before the period: no clamp
+    [2, "2026-09-25"], // joined three days before the end
+  ]);
+
+  const withoutFloor = summariseNotBooked({
+    from: "2026-09-21",
+    to: "2026-09-27",
+    maxDailyHours: 8,
+    people: roster,
+    booked,
+    rateFor: () => 100,
+  });
+  const withFloor = summariseNotBooked({
+    from: "2026-09-21",
+    to: "2026-09-27",
+    expectedFromByEmployee: floors,
+    maxDailyHours: 8,
+    people: roster,
+    booked,
+    rateFor: () => 100,
+  });
+
+  const joiner = (report: typeof withFloor) => report.people.find((p) => p.id === 2)!;
+  assert.equal(joiner(withoutFloor).notBookedDays, 7, "the old behaviour: seven phantom days");
+  assert.equal(joiner(withFloor).notBookedDays, 3, "counted from the 25th only");
+  assert.equal(joiner(withFloor).firstDay, "2026-09-25", "his gap does not start before he joined");
+  assert.equal(joiner(withFloor).longestRun, 3, "and the run is measured over his own days");
+  // The man who was here all along is untouched by the rule.
+  assert.equal(withFloor.people.find((p) => p.id === 1)!.notBookedDays, 7);
+  // The count travels with the report so the screen can say why the numbers moved.
+  assert.ok(withFloor.notes.some((note) => note.includes("joined inside this period")));
+  assert.ok(!withoutFloor.notes.some((note) => note.includes("joined inside this period")));
+});
+
+test("a man who joined AFTER the period is not listed at all", () => {
+  const roster = [
+    { id: 1, ecNo: "BAPL1", name: "Old Hand", department: "Civil", section: "Civil", category: "UNSKILLED" },
+  ];
+  const report = summariseNotBooked({
+    from: "2026-09-21",
+    to: "2026-09-27",
+    expectedFromByEmployee: new Map([[1, "2026-10-02"]]),
+    maxDailyHours: 8,
+    people: roster,
+    booked: new Map([[1, new Set<string>()]]),
+    rateFor: () => 100,
+  });
+  assert.equal(report.people.length, 0, "no owed days, so nothing to report");
+  assert.equal(report.totals.notBookedDays, 0);
+});

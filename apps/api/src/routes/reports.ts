@@ -397,13 +397,15 @@ async function buildNotBooked(req: Request) {
     booked.set(sheet.employeeId, set);
   }
 
-  // Which days each man owed a sheet: his own attendance decides, because a weekly off is per person.
+  // Which days each man owed a sheet: his own attendance decides, because a weekly off is per person —
+  // and no man is counted before his first day (a new joiner must not appear unbooked for last month).
   const settled = await settledCoverageFor(people.map((person) => person.id), eachDay(range.from, range.to));
 
   const report = summariseNotBooked({
     from: range.from,
     to: range.to,
     workingDaysByEmployee: settled.daysByEmployee ?? undefined,
+    expectedFromByEmployee: settled.expectedFrom,
     maxDailyHours: getMaxDailyHours(),
     people: people.map((p) => ({
       id: p.id,
@@ -433,6 +435,7 @@ async function buildNotBooked(req: Request) {
       mode: settled.mode,
       employeeDays: settled.pairCount,
       employeesOnCalendarDays: settled.employeesOnCalendarDays.length,
+      employeesStartedInRange: settled.employeesStartedInRange.length,
     },
   };
 }

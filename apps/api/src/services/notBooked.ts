@@ -70,6 +70,12 @@ export function summariseNotBooked(input: {
    * per person, the caller passes one list per employee rather than one for the yard.
    */
   workingDaysByEmployee?: Map<number, string[]>;
+  /**
+   * Each man's FIRST day, `YYYY-MM-DD`. A day before it is never counted as unbooked, in this report or in
+   * the coverage report: a man who joined last week was not on anybody's team the week before, and listing
+   * those days as "not booked" blames him and his Section Head for a day he did not work here.
+   */
+  expectedFromByEmployee?: Map<number, string>;
   maxDailyHours: number;
   people: Array<{
     id: number;
@@ -87,7 +93,11 @@ export function summariseNotBooked(input: {
   const people: NotBookedPerson[] = [];
 
   for (const person of input.people) {
-    const days = input.workingDaysByEmployee?.get(person.id) ?? calendarDays;
+    const floor = input.expectedFromByEmployee?.get(person.id) ?? null;
+    const owed = input.workingDaysByEmployee?.get(person.id) ?? calendarDays;
+    // The floor binds BOTH day lists: the settled one already starts at his first attendance, and the
+    // calendar fallback is exactly where the phantom days came from.
+    const days = floor ? owed.filter((day) => day >= floor) : owed;
     const had = input.booked.get(person.id) ?? new Set<string>();
     const missing: string[] = [];
     let run = 0;
@@ -134,6 +144,11 @@ export function summariseNotBooked(input: {
     cost: people.reduce((acc, p) => acc + p.cost, 0),
   };
 
+  const joinedInside = input.people.filter((person) => {
+    const floor = input.expectedFromByEmployee?.get(person.id);
+    return floor != null && floor > input.from;
+  }).length;
+
   return {
     from: input.from,
     to: input.to,
@@ -147,6 +162,11 @@ export function summariseNotBooked(input: {
       "A day with ANY sheet counts as booked, whatever its status — a draft is a man who was on somebody's team and has not been approved yet, not a man nobody picked.",
       `Idle hours are ${input.maxDailyHours} per unbooked day (the contractual day), costed at each person's category rate.`,
       "Longest run is the pattern to look at: scattered single days are usually shift rotation, a run of ten is a man nobody is booking.",
+      ...(joinedInside
+        ? [
+            `${joinedInside} man/men joined inside this period: their days start at the first day they existed here, so the days before are not listed as unbooked.`,
+          ]
+        : []),
     ],
   };
 }
